@@ -11,7 +11,7 @@ This directory contains two complementary clients:
 | **Purpose** | Primary client for most operations | Extended features via official SDK |
 | **Dependencies** | `requests`; optional `boto3` for Secrets Manager | Official `asana` package |
 | **Auth** | OAuth (recommended) or PAT | OAuth with auto-refresh |
-| **Use when** | CLI usage, simple scripts, most tasks | Custom fields, attachments, goals |
+| **Use when** | CLI usage, simple scripts, most tasks | Custom fields, attachments |
 
 **Start with `asana_client.py`** - it covers 90% of use cases with zero SDK dependency. Use `asana_sdk/` only for features not in the standalone client.
 
@@ -29,7 +29,7 @@ This directory contains two complementary clients:
 | OAuth with auto-refresh | ✓ | ✓ |
 | Custom field caching | - | ✓ |
 | Attachments (upload/download) | - | ✓ |
-| Goals | - | ✓ |
+| Goals | ✓ | ✓ |
 | Tables & Records | ✓ | - |
 
 ## Features
@@ -345,7 +345,7 @@ dependents = client.get_dependents("task_gid")
 
 ## Using asana_sdk/
 
-For features not in `asana_client.py` (custom fields, attachments, goals), use the SDK wrapper:
+For features not in `asana_client.py` (custom fields, attachments), use the SDK wrapper:
 
 ```bash
 pip install asana  # Required for asana_sdk/

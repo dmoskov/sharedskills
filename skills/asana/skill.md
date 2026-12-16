@@ -173,6 +173,7 @@ asana create "Update docs"  --parent "$parent"
 
 ```bash
 asana goals                             # All goals in workspace
+asana --json goals --fields name,notes,due_on,status,privacy_setting   # Choose the fields
 asana goals -t <team_gid>              # Filter by team
 asana goals -p <time_period_gid>       # Filter by time period
 asana goal <gid>                        # Goal details
@@ -180,6 +181,9 @@ asana goal <gid> --subgoals             # Include sub-goals
 asana create-goal "Goal name" --owner <user_gid> --notes "Description"
 asana update-goal <gid> --status green --notes "On track"
 asana goal-metric <gid> 75             # Update metric progress
+asana goal-links <gid>                  # Work linked to a goal
+asana link-goal <gid> <task_gid>        # Link a task as supporting work
+asana unlink-goal <gid> <task_gid>      # Remove the link
 ```
 
 ### Tables & Records

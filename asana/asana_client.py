@@ -79,6 +79,11 @@ RECORD_FIELDS = (
     "custom_fields.text_value,custom_fields.resource_subtype,custom_fields.date_value"
 )
 RECORD_DETAIL_FIELDS = RECORD_FIELDS + ",workspace,table.name,created_at,created_by.name,comment_count"
+GOAL_FIELDS = "name,status,due_on,owner.name,privacy_setting,permalink_url"
+GOAL_DETAIL_FIELDS = GOAL_FIELDS + ",start_on,notes,metric,workspace,team,time_period"
+GOAL_LINK_FIELDS = (
+    "resource_subtype,contribution_weight,supporting_resource.name,supporting_resource.resource_type"
+)
 BATCH_MAX_ACTIONS = 10
 COLUMN_TYPES = ("text", "number", "enum", "multi_enum", "date", "people")
 NOTIFICATION_FIELDS = (
@@ -1534,6 +1539,76 @@ class AsanaClient:
         )
         return result.get("data", [])
 
+    # ========== Goal Operations ==========
+
+    def get_goals(
+        self,
+        workspace: Optional[str] = None,
+        team_gid: Optional[str] = None,
+        time_period_gid: Optional[str] = None,
+        opt_fields: str = GOAL_FIELDS,
+    ) -> List[Dict[str, Any]]:
+        """Every goal in the workspace, following all pages."""
+        params = {"workspace": self._get_workspace(workspace), "opt_fields": opt_fields}
+        if team_gid:
+            params["team"] = team_gid
+        if time_period_gid:
+            params["time_periods"] = time_period_gid
+        return self._get_all("goals", params)
+
+    def get_goal(self, goal_gid: str, opt_fields: str = GOAL_DETAIL_FIELDS) -> Dict[str, Any]:
+        """Get one goal."""
+        return self._request("GET", f"goals/{goal_gid}", {"opt_fields": opt_fields}).get("data", {})
+
+    def create_goal(self, name: str, workspace: Optional[str] = None, **fields) -> Dict[str, Any]:
+        """Create a goal. Extra fields (owner, due_on, notes, ...) are sent as given."""
+        data = {"name": name, "workspace": self._get_workspace(workspace), **fields}
+        result = self._request("POST", "goals", {"opt_fields": GOAL_FIELDS}, json_data={"data": data})
+        return result.get("data", {})
+
+    def update_goal(self, goal_gid: str, **fields) -> Dict[str, Any]:
+        """Update a goal's fields."""
+        return self._request("PUT", f"goals/{goal_gid}", json_data={"data": fields}).get("data", {})
+
+    def update_goal_metric(self, goal_gid: str, current_number_value: float) -> Dict[str, Any]:
+        """Set the current value of a goal's metric."""
+        result = self._request(
+            "POST",
+            f"goals/{goal_gid}/setMetricCurrentValue",
+            json_data={"data": {"current_number_value": current_number_value}},
+        )
+        return result.get("data", {})
+
+    def get_goal_links(
+        self,
+        goal_gid: str,
+        resource_subtype: str = "supporting_work",
+        opt_fields: str = GOAL_LINK_FIELDS,
+    ) -> List[Dict[str, Any]]:
+        """Relationships supporting a goal: "supporting_work" (tasks, projects, portfolios) or "subgoal"."""
+        return self._get_all(
+            "goal_relationships",
+            {"supported_goal": goal_gid, "resource_subtype": resource_subtype, "opt_fields": opt_fields},
+        )
+
+    def add_goal_link(self, goal_gid: str, supporting_gid: str) -> Dict[str, Any]:
+        """Link a task (or project, portfolio, goal) to a goal as supporting work."""
+        result = self._request(
+            "POST",
+            f"goals/{goal_gid}/addSupportingRelationship",
+            json_data={"data": {"supporting_resource": supporting_gid}},
+        )
+        return result.get("data", {})
+
+    def remove_goal_link(self, goal_gid: str, supporting_gid: str) -> bool:
+        """Remove a supporting link from a goal. Neither item is deleted."""
+        self._request(
+            "POST",
+            f"goals/{goal_gid}/removeSupportingRelationship",
+            json_data={"data": {"supporting_resource": supporting_gid}},
+        )
+        return True
+
     # ========== Section Operations (CRUD) ==========
 
     def create_section(self, project_gid: str, name: str, insert_before: str = None, insert_after: str = None) -> Dict[str, Any]:
@@ -2514,19 +2589,6 @@ def cmd_markdown(client: AsanaClient, args):
 # =============================================================================
 
 
-def _get_workspace_gid():
-    """Get workspace GID from env or first available."""
-    ws = os.environ.get("ASANA_WORKSPACE")
-    if ws:
-        return ws
-    # Fall back to first workspace
-    from asana_sdk import get_workspaces
-    workspaces = get_workspaces()
-    if not workspaces:
-        raise AsanaError("No workspaces found")
-    return workspaces[0]["gid"]
-
-
 def cmd_remove(client: AsanaClient, args):
     """Remove an association from a task."""
     if args.project:
@@ -2723,15 +2785,14 @@ def cmd_status_update(client: AsanaClient, args):
 
 def cmd_goals(client: AsanaClient, args):
     """List goals in workspace."""
-    from asana_sdk import get_goals
-
-    workspace_gid = _get_workspace_gid()
-    goals = get_goals(
-        workspace_gid=workspace_gid,
+    goals = client.get_goals(
         team_gid=args.team,
-        time_period_gid=getattr(args, 'time_period', None),
-        limit=args.limit,
+        time_period_gid=args.time_period,
+        opt_fields=args.fields or GOAL_FIELDS,
     )
+    total = len(goals)
+    if args.limit is not None:
+        goals = goals[:args.limit]
 
     if args.json:
         print(json.dumps(goals, indent=2))
@@ -2747,31 +2808,33 @@ def cmd_goals(client: AsanaClient, args):
         status = g.get("status") or "-"
         name = g.get("name", "Untitled")[:45]
         print(f"{g['gid']:<20} {status:<12} {name}")
-    print(format_count(len(goals), args.limit, "goals"))
+    print(f"\n({len(goals)} of {total} goals)" if len(goals) < total else f"\n({total} goals)")
 
 
 def cmd_goal(client: AsanaClient, args):
     """Get goal details."""
-    from asana_sdk import get_goal, get_subgoals
-
-    goal = get_goal(
-        args.goal_gid,
-        opt_fields=["name", "owner", "status", "due_on", "start_on", "notes",
-                    "metric", "workspace", "team", "time_period"]
-    )
+    goal = client.get_goal(args.goal_gid)
+    subs = []
+    if args.subgoals:
+        links = client.get_goal_links(
+            args.goal_gid,
+            resource_subtype="subgoal",
+            opt_fields=",".join(f"supporting_resource.{f}" for f in ("name", "owner.name", "status", "metric")),
+        )
+        subs = [link["supporting_resource"] for link in links if link.get("supporting_resource")]
 
     if args.json:
         data = goal
         if args.subgoals:
-            subs = get_subgoals(args.goal_gid, opt_fields=["name", "owner", "status", "metric"])
             data["subgoals"] = subs
         print(json.dumps(data, indent=2))
         return
 
     print(f"Goal: {goal.get('name')}")
     print(f"GID: {args.goal_gid}")
-    print(f"URL: https://app.asana.com/0/{args.goal_gid}")
+    print(f"URL: {goal.get('permalink_url') or f'https://app.asana.com/0/{args.goal_gid}'}")
     print(f"Status: {goal.get('status') or 'Not set'}")
+    print(f"Privacy: {goal.get('privacy_setting') or 'Not returned'}")
     print(f"Due: {goal.get('due_on') or 'None'}")
     print(f"Start: {goal.get('start_on') or 'None'}")
 
@@ -2791,7 +2854,6 @@ def cmd_goal(client: AsanaClient, args):
         print(f"\nDescription:\n{notes}")
 
     if args.subgoals:
-        subs = get_subgoals(args.goal_gid, opt_fields=["name", "owner", "status", "metric"])
         if subs:
             print(f"\nSub-goals ({len(subs)}):")
             for sg in subs:
@@ -2813,37 +2875,31 @@ def cmd_goal(client: AsanaClient, args):
 
 def cmd_create_goal(client: AsanaClient, args):
     """Create a goal."""
-    from asana_sdk import create_goal
-
-    workspace_gid = _get_workspace_gid()
-    goal_gid = create_goal(
-        name=args.name,
-        workspace_gid=workspace_gid,
-        owner_gid=args.owner,
-        due_on=args.due,
-        start_on=args.start,
-        status=args.status,
-        notes=args.notes,
-    )
+    fields = {
+        "owner": args.owner,
+        "due_on": args.due,
+        "start_on": args.start,
+        "status": args.status,
+        "notes": args.notes,
+    }
+    goal = client.create_goal(args.name, **{k: v for k, v in fields.items() if v})
 
     if args.json:
-        print(json.dumps({"gid": goal_gid}, indent=2))
+        print(json.dumps(goal, indent=2))
         return
 
     print(f"Created goal: {args.name}")
-    print(f"GID: {goal_gid}")
-    print(f"URL: https://app.asana.com/0/{goal_gid}")
+    print(f"GID: {goal.get('gid')}")
+    print(f"URL: {goal.get('permalink_url')}")
 
 
 def cmd_update_goal(client: AsanaClient, args):
     """Update a goal."""
-    from asana_sdk import update_goal
-
     kwargs = {}
     if args.name:
         kwargs["name"] = args.name
     if args.owner:
-        kwargs["owner_gid"] = args.owner
+        kwargs["owner"] = args.owner
     if args.due:
         kwargs["due_on"] = args.due
     if args.start:
@@ -2857,7 +2913,7 @@ def cmd_update_goal(client: AsanaClient, args):
         print("No updates specified", file=sys.stderr)
         sys.exit(1)
 
-    update_goal(args.goal_gid, **kwargs)
+    client.update_goal(args.goal_gid, **kwargs)
 
     if args.json:
         print(json.dumps({"updated": True, "gid": args.goal_gid}, indent=2))
@@ -2868,15 +2924,48 @@ def cmd_update_goal(client: AsanaClient, args):
 
 def cmd_goal_metric(client: AsanaClient, args):
     """Update goal metric progress."""
-    from asana_sdk import update_goal_metric
-
-    result = update_goal_metric(args.goal_gid, current_number_value=args.value)
+    result = client.update_goal_metric(args.goal_gid, args.value)
 
     if args.json:
         print(json.dumps(result, indent=2))
         return
 
     print(f"Updated goal {args.goal_gid} metric to {args.value}")
+
+
+def cmd_goal_links(client: AsanaClient, args):
+    """List the work linked to a goal."""
+    links = client.get_goal_links(args.goal_gid)
+
+    if args.json:
+        print(json.dumps(links, indent=2))
+        return
+
+    if not links:
+        print("No supporting work linked")
+        return
+
+    for link in links:
+        item = link.get("supporting_resource") or {}
+        print(f"{item.get('gid', ''):<20} {item.get('resource_type', ''):<12} {item.get('name', 'Untitled')}")
+
+
+def cmd_link_goal(client: AsanaClient, args):
+    """Link a task to a goal as supporting work."""
+    link = client.add_goal_link(args.goal_gid, args.task_gid)
+    if args.json:
+        print(json.dumps(link, indent=2))
+        return
+    print(f"Linked {args.task_gid} to goal {args.goal_gid}")
+
+
+def cmd_unlink_goal(client: AsanaClient, args):
+    """Remove a task's link to a goal."""
+    client.remove_goal_link(args.goal_gid, args.task_gid)
+    if args.json:
+        print(json.dumps({"unlinked": args.task_gid, "goal": args.goal_gid}, indent=2))
+        return
+    print(f"Unlinked {args.task_gid} from goal {args.goal_gid}")
 
 
 # =============================================================================
@@ -3472,18 +3561,19 @@ Environment:
     markdown.add_argument("--unwrap", action="store_true", help="Output without <body> wrapper")
     markdown.set_defaults(func=cmd_markdown, no_client=True)
 
-    # goals (uses asana_sdk, not the REST client)
+    # goals
     goals = subparsers.add_parser("goals", help="List goals in workspace")
     goals.add_argument("-t", "--team", help="Filter by team GID")
     goals.add_argument("-p", "--time-period", dest="time_period", help="Filter by time period GID (e.g., Q1 FY26)")
-    goals.add_argument("-l", "--limit", type=int, default=50)
-    goals.set_defaults(func=cmd_goals, no_client=True)
+    goals.add_argument("-l", "--limit", type=int, help="Show at most this many (default: all)")
+    goals.add_argument("--fields", help="Comma-separated API fields to return, for --json (replaces the defaults)")
+    goals.set_defaults(func=cmd_goals)
 
     # goal
     goal = subparsers.add_parser("goal", help="Get goal details")
     goal.add_argument("goal_gid", help="Goal GID")
     goal.add_argument("--subgoals", action="store_true", help="Include sub-goals")
-    goal.set_defaults(func=cmd_goal, no_client=True)
+    goal.set_defaults(func=cmd_goal)
 
     # create-goal
     create_goal = subparsers.add_parser("create-goal", help="Create a goal")
@@ -3494,7 +3584,7 @@ Environment:
     create_goal.add_argument("--status", choices=["green", "yellow", "red", "achieved", "partial", "missed", "dropped"],
                              help="Goal status (requires metric to be set first)")
     create_goal.add_argument("-n", "--notes", help="Description")
-    create_goal.set_defaults(func=cmd_create_goal, no_client=True)
+    create_goal.set_defaults(func=cmd_create_goal)
 
     # update-goal
     update_goal = subparsers.add_parser("update-goal", help="Update a goal")
@@ -3506,13 +3596,28 @@ Environment:
     update_goal.add_argument("--status", choices=["green", "yellow", "red", "achieved", "partial", "missed", "dropped"],
                              help="Goal status (requires metric to be set first)")
     update_goal.add_argument("-n", "--notes", help="Description")
-    update_goal.set_defaults(func=cmd_update_goal, no_client=True)
+    update_goal.set_defaults(func=cmd_update_goal)
 
     # goal-metric
     goal_metric = subparsers.add_parser("goal-metric", help="Update goal metric progress")
     goal_metric.add_argument("goal_gid", help="Goal GID")
     goal_metric.add_argument("value", type=float, help="Current metric value")
-    goal_metric.set_defaults(func=cmd_goal_metric, no_client=True)
+    goal_metric.set_defaults(func=cmd_goal_metric)
+
+    # goal-links / link-goal / unlink-goal
+    goal_links = subparsers.add_parser("goal-links", help="List the work linked to a goal")
+    goal_links.add_argument("goal_gid", help="Goal GID")
+    goal_links.set_defaults(func=cmd_goal_links)
+
+    link_goal = subparsers.add_parser("link-goal", help="Link a task to a goal as supporting work")
+    link_goal.add_argument("goal_gid", help="Goal GID")
+    link_goal.add_argument("task_gid", help="Task GID")
+    link_goal.set_defaults(func=cmd_link_goal)
+
+    unlink_goal = subparsers.add_parser("unlink-goal", help="Remove a task's link to a goal")
+    unlink_goal.add_argument("goal_gid", help="Goal GID")
+    unlink_goal.add_argument("task_gid", help="Task GID")
+    unlink_goal.set_defaults(func=cmd_unlink_goal)
 
     # tables & records
     tables_p = subparsers.add_parser("tables", help="List tables in workspace")
